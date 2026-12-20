@@ -17,7 +17,8 @@
 | --- | --- |
 | `heybox_sign.js` | 签到 + 分享任务，主入口 |
 | `extract.js` | 从抓包文本提取 Cookie，生成 `account.env` |
-| `run.sh` | 读取 `account.env` 并运行签到 |
+| `run.sh` | 校验签名服务映射、读取 `account.env` 并运行签到 |
+| `ensure_hkey_host.js` | 签名服务域名解析异常时，自动测试可用 IP 并更新 `/etc/hosts` |
 | `account.env.example` | 配置模板 |
 | `src/` | 账号、签名、请求与任务实现 |
 | `heybox_claim.js` 等 | 上游保留脚本，本 fork 不使用 |
@@ -95,6 +96,14 @@ cron：
 DSH 自动化任务里则直接执行 `cd /path/to/heybox && ./run.sh`，把关键行汇报出来即可。
 
 签到时间建议固定在早上，避免刚过零点接口状态还没刷新。
+
+## 签名服务解析异常
+
+手机上的 VPN / 代理常用 fake-IP DNS，会把 `hkey.qcciii.com` 解析到 `198.18.x.x`，导致 TLS 握手失败；这个域名的 DNS 记录也可能被删除。
+
+`run.sh` 每次运行前都会调用 `ensure_hkey_host.js`：先用当前 `/etc/hosts` 映射校验签名服务，不可用时从已知的 Cloudflare IP 里挑一个能用的写回 `/etc/hosts`。修复需要能写 `/etc/hosts`（手机 proot 环境里是 root）。
+
+如果所有候选 IP 都不通，脚本会以退出码 1 结束，不会浪费一次签到请求。
 
 ## 输出与退出码
 
