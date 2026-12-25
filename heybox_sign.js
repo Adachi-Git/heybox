@@ -434,14 +434,24 @@ async function executeTask(task, client, fetchSnapshotFn, account) {
 }
 
 async function fetchSnapshot(client, expectedTaskKeys = []) {
-  const payload = await client.getJson(PATH_LIST);
-  const snapshot = validateTaskListPayload(payload);
-  const currentTaskKeys = new Set(snapshot.tasks.map(taskKey));
-  if (expectedTaskKeys.some((key) => !currentTaskKeys.has(key))) {
-    throw taskListError("回查时任务缺失，无法确认任务是否完成", payload);
+  let lastError = null;
+  for (let attempt = 0; attempt < 4; attempt += 1) {
+    try {
+      const payload = await client.getJson(PATH_LIST);
+      const snapshot = validateTaskListPayload(payload);
+      const currentTaskKeys = new Set(snapshot.tasks.map(taskKey));
+      if (expectedTaskKeys.some((key) => !currentTaskKeys.has(key))) {
+        throw taskListError("回查时任务缺失，无法确认任务是否完成", payload);
+      }
+      snapshot.payload = payload;
+      return snapshot;
+    } catch (error) {
+      lastError = error;
+      // 服务端偶发“验证参数错误”或瞬时网络错误，稍等后换新时间戳重试
+      if (attempt < 3) await tools.sleep(1500 + attempt * 500);
+    }
   }
-  snapshot.payload = payload;
-  return snapshot;
+  throw lastError;
 }
 
 async function runAccount(account, runtime) {

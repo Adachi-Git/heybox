@@ -8,7 +8,9 @@
 - 只执行签到和 task `1` / `19` / `31` / `33`（分享帖子、分享游戏详情、分享游戏评价、限时任务）
 - **不执行** task `24`（游戏评价）——它会在你的账号留下公开评价
 - 不做领券、抽奖、抢券；`heybox_claim.js` / `heybox_rush.js` / `heybox_roll.js` 虽然还在仓库里，但本 fork 不维护、不保证可用
+- 改成**本地生成 App 签名**（hkey / _rnd / nonce）和上报加密（data_report），不再依赖第三方 hkey 服务
 - 签到状态回查最多 4 次、间隔 2 秒，避免服务端延迟被误判为失败
+- 任务列表接口遇到偶发“验证参数错误”时自动重试
 - 新增 `extract.js`、`run.sh`、`account.env.example`、`.gitignore`
 
 ## 目录
@@ -17,8 +19,7 @@
 | --- | --- |
 | `heybox_sign.js` | 签到 + 分享任务，主入口 |
 | `extract.js` | 从抓包文本提取 Cookie，生成 `account.env` |
-| `run.sh` | 校验签名服务映射、读取 `account.env` 并运行签到 |
-| `ensure_hkey_host.js` | 签名服务域名解析异常时，自动测试可用 IP 并更新 `/etc/hosts` |
+| `run.sh` | 读取 `account.env` 并运行签到 |
 | `account.env.example` | 配置模板 |
 | `src/` | 账号、签名、请求与任务实现 |
 | `heybox_claim.js` 等 | 上游保留脚本，本 fork 不使用 |
@@ -97,13 +98,13 @@ DSH 自动化任务里则直接执行 `cd /path/to/heybox && ./run.sh`，把关�
 
 签到时间建议固定在早上，避免刚过零点接口状态还没刷新。
 
-## 签名服务解析异常
+## 签名方式
 
-手机上的 VPN / 代理常用 fake-IP DNS，会把 `hkey.qcciii.com` 解析到 `198.18.x.x`，导致 TLS 握手失败；这个域名的 DNS 记录也可能被删除。
+App 请求的 `hkey` / `_rnd` / `nonce`，以及 `/account/data_report/` 的 `data/key/sid`，都在本地计算，不调用任何第三方服务。
 
-`run.sh` 每次运行前都会调用 `ensure_hkey_host.js`：先用当前 `/etc/hosts` 映射校验签名服务，不可用时从已知的 Cloudflare IP 里挑一个能用的写回 `/etc/hosts`。修复需要能写 `/etc/hosts`（手机 proot 环境里是 root）。
+签名算法逆向自小黑盒 Android 客户端，参考实现：[cc96063123-lgtm/Loon-Plugins](https://github.com/cc96063123-lgtm/Loon-Plugins/blob/main/插件/heybox_sign.js)。请求版本声明为 `1.3.402` / `build=1155`，`shaderVersion=14`。
 
-如果所有候选 IP 都不通，脚本会以退出码 1 结束，不会浪费一次签到请求。
+因为 `hkey` 不包含 `nonce`，同一路径同一秒内的重复请求会被服务端当成重放，客户端会让同一路径的时间戳单调递增。
 
 ## 输出与退出码
 
@@ -114,7 +115,7 @@ DSH 自动化任务里则直接执行 `cd /path/to/heybox && ./run.sh`，把关�
 ## 安全与风险
 
 - `account.env` 里的 `pkey` 等价于你的账号登录态，泄露即可被登录。文件已是 0600，`.gitignore` 也排除了它，**不要提交、不要发给别人**。
-- 签名依赖第三方服务 `hkey.qcciii.com`，会收到 `imei`、`heybox_id`、`os_version`，不含 Cookie。可在环境变量 `heybox_hkey_api` 里换成自己的实现。
+- 签名在本地计算，不会把 `imei`、`heybox_id` 等发到第三方服务。
 - 这是非官方接口，平台可能随时调整签名或风控。账号有被限流、禁言甚至封禁的可能，请自行权衡，不要用主号高频运行。
 - 本 fork 只做签到和模拟分享，不发布公开内容；但模拟分享仍属于自动化行为。
 

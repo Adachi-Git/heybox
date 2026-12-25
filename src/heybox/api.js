@@ -3,6 +3,8 @@ const {
   API_BASE,
   APP_REFERER,
   APP_UA,
+  APP_VERSION,
+  APP_BUILD,
   DATA_BASE,
   HKEY_API,
   WEB_PROFILE,
@@ -15,6 +17,8 @@ const {
   makeNonce,
   makeWebSignature,
 } = require("./signature");
+const { heyboxSign } = require("./native-signature");
+const { encryptPayload } = require("./native-report");
 
 const APP_SIGNED_KEYS = new Set([
   "heybox_id", "imei", "device_info", "nonce", "hkey", "_rnd", "_time",
@@ -80,15 +84,37 @@ class HeyboxAppClient extends HttpClient {
   }
 
   async requestHkey(path, timeSec = Math.floor(Date.now() / 1000)) {
-    const query = buildQueryString({
-      mode: "request",
-      ...this.signingInput(path, timeSec),
-    });
-    const response = await this.get({
-      url: `${HKEY_API}?${query}`,
-      headers: { "User-Agent": APP_UA, Accept: "application/json" },
-    });
-    return validateSignaturePayload(response.result, timeSec);
+    // 本地生成 App 签名（hkey / _rnd / nonce），不再依赖第三方 hkey 服务
+    // hkey 不包含 nonce；同一路径同一秒内重复请求会被服务端当成重放，这里让时间戳单调递增
+    this._lastSignTime = this._lastSignTime || new Map();
+    let stamp = Math.max(timeSec, Math.floor(Date.now() / 1000));
+    const last = this._lastSignTime.get(path) || 0;
+    if (stamp <= last) {
+      await new Promise((resolve) => setTimeout(resolve, (last + 1 - stamp) * 1000));
+      stamp = Math.floor(Date.now() / 1000);
+    }
+    this._lastSignTime.set(path, stamp);
+    timeSec = stamp;
+    this.signingInput(path, timeSec);
+    const normalized = `/${String(path).split("/").filter(Boolean).join("/")}/`;
+    const profile = this.account.appProfile;
+    const debugInfo = `${this.account.imei}${this.account.heyboxId}`;
+    const sig = heyboxSign(
+      normalized,
+      String(timeSec),
+      debugInfo,
+      String(profile.os_version),
+      APP_VERSION,
+      "14",
+    );
+    return {
+      hkey: sig.hkey,
+      _rnd: sig._rnd,
+      nonce: sig.nonce,
+      time: String(timeSec),
+      version: APP_VERSION,
+      build: APP_BUILD,
+    };
   }
 
   buildSignedQuery(path, hkeyResult, extraQuery = {}) {
@@ -102,7 +128,7 @@ class HeyboxAppClient extends HttpClient {
       heybox_id: this.account.heyboxId,
       imei: this.account.imei,
       device_info: this.account.deviceInfo,
-      nonce: makeNonce(),
+      nonce: hkeyResult.nonce || makeNonce(),
       hkey: hkeyResult.hkey,
       _rnd: hkeyResult._rnd,
       ...this.account.appProfile,
@@ -147,17 +173,10 @@ class HeyboxAppClient extends HttpClient {
     const timeSec = String(Math.floor(Date.now() / 1000));
     if (typeof textPayload !== "string") throw new Error("report数据必须为JSON字符串");
     if (extraQuery.time_ !== undefined) throw new Error("业务参数不能覆盖report时间time_");
-    const hkeyResponse = await this.post({
-      url: HKEY_API,
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        mode: "report",
-        text: textPayload,
-        ...this.signingInput(path, timeSec),
-      }),
-    });
-    const rp = validateSignaturePayload(hkeyResponse.result, timeSec, true);
-    const query = buildQueryString(this.buildSignedQuery(path, rp, { ...extraQuery, time_: timeSec }));
+    const hk = await this.requestHkey(path);
+    const reportTime = String(hk.time);
+    const rp = encryptPayload(textPayload, reportTime);
+    const query = buildQueryString(this.buildSignedQuery(path, hk, { ...extraQuery, time_: reportTime }));
     const body = buildQueryString({ data: rp.data, key: rp.key, sid: rp.sid });
     const response = await this.post({
       url: `${options.baseUrl || DATA_BASE}${path}?${query}`,
