@@ -276,7 +276,19 @@ async function settleShareTask(task, fetchSnapshotFn, detail) {
 }
 
 async function executeSign(client) {
-  const signResp = await client.getJson(PATH_SIGN);
+  let signResp = null;
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    signResp = await client.getJson(PATH_SIGN);
+    if (isOkPayload(signResp)) break;
+    const status = tools.toText(signResp?.status);
+    const msg = tools.toText(signResp?.msg);
+    // 服务端偶发返回 rnd mismatch，换时间戳重试
+    if (attempt < 2 && /rnd|mismatch|failed/i.test(`${status} ${msg}`)) {
+      await tools.sleep(1500);
+      continue;
+    }
+    return { ok: false, message: responseFailure(msg || status || "签到失败", signResp) };
+  }
   if (!isOkPayload(signResp)) {
     return { ok: false, message: responseFailure(tools.toText(signResp?.msg) || tools.toText(signResp?.status) || "签到失败", signResp) };
   }
